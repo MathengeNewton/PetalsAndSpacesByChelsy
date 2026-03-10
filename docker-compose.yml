@@ -1,0 +1,201 @@
+# Project name: keeps this stack isolated from others on the same host.
+# Host ports: 8000 shop, 8001 admin, 8002 api, 8010 postgres, 8011 redis, 8012/8013 minio.
+name: petalsandspaces
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: social-commerce-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-social_commerce}
+    ports:
+      - "8010:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: social-commerce-redis
+    ports:
+      - "8011:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  minio:
+    image: minio/minio:latest
+    container_name: social-commerce-minio
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    ports:
+      - "8012:9000"
+      - "8013:9001"
+    volumes:
+      - minio_data:/data
+    command: server /data --console-address ":9001"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+
+  api:
+    build:
+      context: .
+      dockerfile: ./services/api/Dockerfile
+    container_name: social-commerce-api
+    env_file:
+      - ./services/api/.env
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql://postgres:postgres@postgres:5432/social_commerce}
+      REDIS_URL: redis://redis:6379
+      S3_ENDPOINT: http://minio:9000
+      S3_PUBLIC_ENDPOINT: http://localhost:8012
+      S3_ACCESS_KEY: minioadmin
+      S3_SECRET_KEY: minioadmin
+      S3_BUCKET: media
+      JWT_SECRET: ${JWT_SECRET:-change-me-in-production}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:-change-me-in-production}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-default-key-change-me}
+      # MEDIA_STORAGE, CLOUDINARY_* come from env_file (services/api/.env)
+      TIKTOK_CLIENT_KEY: ${TIKTOK_CLIENT_KEY:-}
+      TIKTOK_CLIENT_SECRET: ${TIKTOK_CLIENT_SECRET:-}
+      API_PUBLIC_URL: ${API_PUBLIC_URL:-http://localhost:8002}
+      TIKTOK_VERIFICATION_FILENAME: ${TIKTOK_VERIFICATION_FILENAME:-}
+      TIKTOK_VERIFICATION_CONTENT: ${TIKTOK_VERIFICATION_CONTENT:-}
+      NODE_ENV: ${NODE_ENV:-development}
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:8001,http://localhost:8000}
+      SHOP_DOMAIN: ${SHOP_DOMAIN:-localhost:8000}
+      STORE_JWT_SECRET: ${STORE_JWT_SECRET:-}
+      STORE_AUTH_CALLBACK_URL: ${STORE_AUTH_CALLBACK_URL:-http://localhost:8002}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      FACEBOOK_APP_ID: ${FACEBOOK_APP_ID:-}
+      FACEBOOK_APP_SECRET: ${FACEBOOK_APP_SECRET:-}
+      PORT: 3000
+    ports:
+      - "8002:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    volumes:
+      - ./services/api/src:/app/services/api/src
+      - ./services/api/prisma:/app/services/api/prisma
+      - ./services/api/test:/app/services/api/test
+      - ./services/api/package.json:/app/services/api/package.json
+      - ./services/api/tsconfig.json:/app/services/api/tsconfig.json
+      - ./services/api/jest.config.js:/app/services/api/jest.config.js
+      - ./packages/shared:/app/packages/shared
+      - /app/node_modules
+    command: /app/services/api/start-dev.sh
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('http').get('http://127.0.0.1:3000/health',r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 120s
+
+  worker:
+    build:
+      context: .
+      dockerfile: ./services/worker/Dockerfile
+    container_name: social-commerce-worker
+    environment:
+      CI: "true"
+      DATABASE_URL: ${DATABASE_URL:-postgresql://postgres:postgres@postgres:5432/social_commerce}
+      REDIS_URL: redis://redis:6379
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-default-key-change-me}
+      NODE_ENV: ${NODE_ENV:-development}
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./services/worker/src:/app/services/worker/src
+      - ./services/worker/package.json:/app/services/worker/package.json
+      - ./services/worker/tsconfig.json:/app/services/worker/tsconfig.json
+      - ./services/api/prisma:/app/services/api/prisma
+      - ./services/api/src:/app/services/api/src
+      - ./packages/shared:/app/packages/shared
+      - /app/node_modules
+    command: ["sh", "-c", "cd /app/services/api && pnpm exec prisma generate 2>/dev/null || true; exec pnpm --filter worker dev"]
+
+  admin_web:
+    build:
+      context: .
+      dockerfile: ./apps/admin/Dockerfile
+    container_name: social-commerce-admin
+    environment:
+      CI: "true"
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8002}
+      NEXT_PUBLIC_SHOP_URL: ${NEXT_PUBLIC_SHOP_URL:-http://localhost:8000}
+      NEXT_PUBLIC_TIKTOK_CLIENT_KEY: ${NEXT_PUBLIC_TIKTOK_CLIENT_KEY:-}
+      NODE_ENV: ${NODE_ENV:-development}
+    ports:
+      - "8001:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+    volumes:
+      - ./apps/admin:/app/apps/admin
+      - ./packages:/app/packages
+      - admin_node_modules:/app/node_modules
+      - admin_app_node_modules:/app/apps/admin/node_modules
+      - admin_next:/app/apps/admin/.next
+    command: ["pnpm", "--filter", "admin", "dev"]
+
+  shop_web:
+    build:
+      context: .
+      dockerfile: ./apps/shop/Dockerfile
+    container_name: social-commerce-shop
+    environment:
+      CI: "true"
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8002}
+      NEXT_PUBLIC_SHOP_DOMAIN: ${NEXT_PUBLIC_SHOP_DOMAIN:-localhost:8000}
+      NEXT_PUBLIC_STORE_TENANT_ID: ${NEXT_PUBLIC_STORE_TENANT_ID:-00000000-0000-0000-0000-000000000001}
+      NODE_ENV: ${NODE_ENV:-development}
+    ports:
+      - "8000:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+    volumes:
+      - ./apps/shop:/app/apps/shop
+      - ./packages:/app/packages
+      - shop_node_modules:/app/node_modules
+      - shop_app_node_modules:/app/apps/shop/node_modules
+      - shop_next:/app/apps/shop/.next
+    command: ["pnpm", "--filter", "shop", "dev"]
+
+volumes:
+  postgres_data:
+  redis_data:
+  minio_data:
+  admin_node_modules:
+  admin_app_node_modules:
+  admin_next:
+  shop_node_modules:
+  shop_app_node_modules:
+  shop_next:

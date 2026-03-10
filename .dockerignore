@@ -1,0 +1,52 @@
+# Dependencies (reinstalled in image)
+node_modules
+.pnp
+.pnp.*
+.yarn
+
+# Git
+.git
+.gitignore
+.gitattributes
+
+# Build artifacts (rebuilt in image)
+dist
+build
+.next
+out
+*.tsbuildinfo
+
+# Tests and docs (not needed in runtime image)
+**/*.spec.ts
+**/*.spec.js
+**/*.test.ts
+**/*.test.js
+**/__tests__
+**/__mocks__
+coverage
+docs
+*.md
+!README.md
+
+# Environment (inject at run, not copy)
+.env
+.env.*
+!.env.example
+
+# IDE / OS
+.idea
+.vscode
+.DS_Store
+*.swp
+*.swo
+
+# Logs and cache
+*.log
+.cache
+.vercel
+
+# Docker
+Dockerfile*
+.dockerignore
+docker-compose*.yml
+*.dockerignore
